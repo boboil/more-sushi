@@ -90,6 +90,12 @@ class OrderResource extends Resource
         return $table
             ->recordTitleAttribute('customer_name')
             ->columns([
+                // номер замовлення з Telegram-тривоги («Замовлення #27119»)
+                TextColumn::make('id')
+                    ->label('№')
+                    ->prefix('#')
+                    ->sortable()
+                    ->searchable(query: fn ($query, string $search) => $query->orWhere('id', (int) ltrim($search, '#'))),
                 TextColumn::make('customer_name')
                     ->label('Імʼя')
                     ->searchable(),

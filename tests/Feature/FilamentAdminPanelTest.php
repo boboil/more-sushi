@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Filament\Resources\Shop\Orders\Pages\EditOrder;
+use App\Filament\Resources\Shop\Orders\Pages\ListOrders;
 use App\Filament\Resources\Roles\Pages\CreateRole;
 use App\Filament\Resources\Roles\Pages\EditRole;
 use App\Filament\Resources\Roles\RoleResource;
@@ -166,6 +167,30 @@ class FilamentAdminPanelTest extends TestCase
             ->assertHasNoErrors();
 
         $this->assertSame($attribution, $order->fresh()->attribution);
+    }
+
+    public function test_orders_list_shows_and_searches_order_number(): void
+    {
+        $this->actingAs($this->createAdmin());
+        $make = fn (string $name) => Order::query()->create([
+            'customer_name' => $name,
+            'customer_phone' => '380671234567',
+            'customer_delivery_type' => 'самовивiз',
+            'online_payment' => 'готівка',
+            'sticks_standard' => 1,
+            'sticks_educational' => 0,
+            'time' => now(),
+            'sum' => 100,
+        ]);
+        $wanted = $make('Шуканий');
+        $other = $make('Інший');
+
+        $this->get('/admin/orders')->assertOk()->assertSee('#' . $wanted->id);
+
+        Livewire::test(ListOrders::class)
+            ->searchTable('#' . $wanted->id)
+            ->assertCanSeeTableRecords([$wanted])
+            ->assertCanNotSeeTableRecords([$other]);
     }
 
     private function createAdmin(): User
