@@ -208,14 +208,26 @@ class OrderController extends Controller
     }
     private function formatPhoneNumber($phone_number): string
     {
-        $phone = preg_replace('/\D/', '', $phone_number);
-        if (str_starts_with($phone, '380')) {
-            $phone = '380' . substr($phone, 3);
-        } elseif (str_starts_with($phone, '0')) {
-            $phone = '380' . substr($phone, 1);
-        } else {
-            $phone = '380' . $phone;
+        // як normalizePhoneDigits на фронті: 099…, 8099…, 380 380 99…, 380 0 99… → 38099…
+        $phone = preg_replace('/\D/', '', (string) $phone_number);
+        foreach (['380', '80', '0'] as $prefix) {
+            if (str_starts_with($phone, $prefix)) {
+                $phone = substr($phone, strlen($prefix));
+                break;
+            }
         }
-        return $phone;
+        while (true) {
+            if (str_starts_with($phone, '380') && strlen($phone) > 3) {
+                $phone = substr($phone, 3);
+            } elseif (str_starts_with($phone, '80') && strlen($phone) > 2) {
+                $phone = substr($phone, 2);
+            } elseif (str_starts_with($phone, '0')) {
+                $phone = substr($phone, 1);
+            } else {
+                break;
+            }
+        }
+
+        return '380' . $phone;
     }
 }
