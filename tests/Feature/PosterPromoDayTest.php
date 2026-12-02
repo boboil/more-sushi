@@ -264,12 +264,40 @@ class PosterPromoDayTest extends TestCase
             ->assertJsonPath('freeItems', [['productId' => $cheap->id, 'count' => 1]]);
         $this->quote([$mid->id => 6])->assertJsonPath('freeItems', [['productId' => $mid->id, 'count' => 2]]);
 
-        // у Poster — усі роли без акції (спеціальну ціну ставить каса) і рядок для оператора
+        // у Poster акцію #97 не передаємо: безкоштовний рол іде окремим рядком по 1 грн, каса нічого не застосовує
         $this->postJson('/api/shop/add-order', $this->order([$cheap->id => 1, $mid->id => 1, $top->id => 1], 700))->assertOk();
         $this->assertCount(1, $this->sent);
         $this->assertSame([], $this->sent[0]['promotion']);
-        $this->assertSame([['product_id' => 601, 'count' => 1], ['product_id' => 602, 'count' => 1], ['product_id' => 603, 'count' => 1]], $this->sent[0]['products']);
-        $this->assertStringContainsString('(Середа, Poster #97): ЗАСТОСУЙТЕ АКЦІЮ НА КАСІ, по 1 грн: Каліфорнія ×1. Знижка 200 грн. Сума з сайту: 700 грн', $this->sent[0]['comment']);
+        $this->assertSame([
+            ['product_id' => 602, 'count' => 1], ['product_id' => 603, 'count' => 1],
+            ['product_id' => 601, 'count' => 1, 'price' => 100],
+        ], $this->sent[0]['products']);
+        $this->assertStringContainsString('(Середа, Poster #97): ВЖЕ ВРАХОВАНО (акцію #97 на касі НЕ застосовуйте), по 1 грн: Каліфорнія ×1. Знижка 200 грн. Сума з сайту: 700 грн', $this->sent[0]['comment']);
+    }
+
+    public function test_wednesday_same_roll_is_split_into_paid_and_one_hryvnia_lines(): void
+    {
+        Carbon::setTestNow('2026-11-25 14:00:00');
+        $mid = $this->product('Філадельфія', 300, 602, self::CAT_ROLLS);
+
+        $this->postJson('/api/shop/add-order', $this->order([$mid->id => 6], 1200))->assertOk();
+        $this->assertSame([
+            ['product_id' => 602, 'count' => 4],
+            ['product_id' => 602, 'count' => 2, 'price' => 100],
+        ], $this->sent[0]['products']);
+    }
+
+    public function test_wednesday_order_is_resent_with_full_prices_when_poster_rejects_price(): void
+    {
+        Carbon::setTestNow('2026-11-25 14:00:00');
+        $roll = $this->product('Філадельфія', 300, 602, self::CAT_ROLLS);
+        $this->rejectAttempts = [1];
+
+        $this->postJson('/api/shop/add-order', $this->order([$roll->id => 3], 600))->assertOk();
+
+        $this->assertCount(2, $this->sent);
+        $this->assertSame([['product_id' => 602, 'count' => 3]], $this->sent[1]['products']);
+        $this->assertStringContainsString('зробіть вказані позиції по 1 грн вручну', $this->sent[1]['comment']);
     }
 
     public function test_deleted_poster_promotion_is_not_served_from_backup_copy(): void

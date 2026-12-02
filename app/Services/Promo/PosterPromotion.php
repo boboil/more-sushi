@@ -170,6 +170,12 @@ class PosterPromotion
         return $this->resultType !== self::RESULT_SPECIAL_PRICE;
     }
 
+    /** Спеціальна ціна (копійки), якою сайт передає безкоштовну позицію в Poster, коли акцію не передає. */
+    public function specialPriceKop(): int
+    {
+        return (int) round(collect($this->specialPrices)->max('price') * 100);
+    }
+
     /** @return list<int> категорії Poster, з яких подарунок береться з кошика */
     public function bonusCategories(): array
     {

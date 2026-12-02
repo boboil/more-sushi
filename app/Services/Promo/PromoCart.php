@@ -217,6 +217,7 @@ class PromoCart
             involved: $this->countBy($paid, 'poster'),
             result: $this->countBy($free, 'poster'),
             sendToPoster: $promotion->sendToPoster(),
+            freePrice: $promotion->sendToPoster() ? 0 : $promotion->specialPriceKop(),
         );
     }
 

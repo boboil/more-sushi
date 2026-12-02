@@ -15,6 +15,7 @@ class PromoQuote
      * @param  array<int, int>  $freeItems  товар сайту => скільки штук із кошика безкоштовні
      * @param  array<int, int>  $involved  товар Poster => кількість, що бере участь в акції
      * @param  array<int, int>  $result  товар Poster => кількість, яку каса додасть як результат акції
+     * @param  int  $freePrice  ціна безкоштовної позиції в копійках, якою сайт сам передає її в Poster (коли акцію не передаємо)
      */
     public function __construct(
         public readonly int $weekday,
@@ -30,6 +31,7 @@ class PromoQuote
         public readonly array $involved = [],
         public readonly array $result = [],
         public readonly bool $sendToPoster = true,
+        public readonly int $freePrice = 0,
     ) {}
 
     /** Параметр promotion для incomingOrders.createIncomingOrder. */

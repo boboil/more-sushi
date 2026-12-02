@@ -45,17 +45,25 @@ class OrderController extends Controller
             $products->groupBy('id')->map(fn ($l) => (int) $l->sum('quantity'))->all(),
             $validatedData['gift'] ?? null,
         );
-        // якщо акцію не передаємо в Poster (спеціальна ціна) — шлемо всі позиції, ціну ставить каса
-        $free = $quote?->applied && $quote->sendToPoster ? $quote->freeItems : [];
+        $free = $quote?->applied ? $quote->freeItems : [];
+        // акцію Poster не передаємо (спеціальна ціна, Ср #97): безкоштовні позиції шлемо окремим рядком
+        // з ціною акції (1 грн), щоб каса нічого не застосовувала
+        $priced = $free && ! $quote->sendToPoster;
         $posterOrderProducts = [];
+        $pricedLines = [];
         foreach ($products as $product) {
             $item = Product::find($product['id']);
-            $count = $product['quantity'] - ($free[$item->id] ?? 0);
-            $free[$item->id] = max(0, ($free[$item->id] ?? 0) - $product['quantity']);
-            if ($count > 0) {
-                $posterOrderProducts[] = ['product_id' => $item->poster_id, 'count' => $count];
+            $freeHere = min($product['quantity'], $free[$item->id] ?? 0);
+            $free[$item->id] = ($free[$item->id] ?? 0) - $freeHere;
+            if ($product['quantity'] - $freeHere > 0) {
+                $posterOrderProducts[] = ['product_id' => $item->poster_id, 'count' => $product['quantity'] - $freeHere];
+            }
+            if ($priced && $freeHere > 0) {
+                $pricedLines[] = ['product_id' => $item->poster_id, 'count' => $freeHere, 'price' => $quote->freePrice];
             }
         }
+        // інакше безкоштовні позиції каса додасть сама як результат акції
+        $posterOrderProducts = [...$posterOrderProducts, ...$pricedLines];
         $service_type = $customer['delivery'] === 'курʼєр' ? 3 : 1;
         $delivery = [
             'service_mode' => 1,
@@ -80,11 +88,14 @@ class OrderController extends Controller
         $posterUtil = app(PosterAuthController::class); // через контейнер, щоб у тестах не ходити в Poster
         $promotion = $quote?->posterPromotion() ?? [];
         $posterOrder = $posterUtil->createIncomingOrder($posterOrderProducts, $customer, $delivery, $comment, $promotion);
-        if ($promotion && ! PosterOrderAlert::accepted($posterOrder)) {
-            // Poster не прийняв акцію — шлемо без неї: замовлення важливіше, акцію оператор бачить у коментарі
-            Log::warning('Poster відхилив замовлення з акцією, повтор без акції', ['promotion' => $promotion, 'response' => $posterOrder]);
+        if (($promotion || $pricedLines) && ! PosterOrderAlert::accepted($posterOrder)) {
+            // Poster не прийняв акцію / ціну — шлемо без неї: замовлення важливіше, акцію оператор бачить у коментарі
+            Log::warning('Poster відхилив замовлення з акцією, повтор без акції', ['promotion' => $promotion, 'priced' => $pricedLines, 'response' => $posterOrder]);
             $restored = $products->map(fn ($p) => ['product_id' => Product::find($p['id'])->poster_id, 'count' => $p['quantity']])->all();
-            $posterOrder = $posterUtil->createIncomingOrder($restored, $customer, $delivery, $comment . PHP_EOL . 'Акцію не застосовано автоматично — застосуйте вручну');
+            $note = $pricedLines
+                ? 'Знижку не застосовано автоматично — зробіть вказані позиції по 1 грн вручну (акцію Poster не застосовуйте)'
+                : 'Акцію не застосовано автоматично — застосуйте вручну';
+            $posterOrder = $posterUtil->createIncomingOrder($restored, $customer, $delivery, $comment . PHP_EOL . $note);
         }
 
         $time = Carbon::parse($customer['time']['day'] . $customer['time']['time']);
@@ -168,7 +179,7 @@ class OrderController extends Controller
         }
         if ($quote->freeItems) {
             $titles = Product::query()->whereIn('id', array_keys($quote->freeItems))->pluck('title', 'id');
-            $parts[] = ($quote->sendToPoster ? 'Безкоштовно: ' : 'ЗАСТОСУЙТЕ АКЦІЮ НА КАСІ, по 1 грн: ') . collect($quote->freeItems)->map(fn ($n, $id) => trim($titles[$id] ?? "#{$id}") . ' ×' . $n)->implode(', ');
+            $parts[] = ($quote->sendToPoster ? 'Безкоштовно: ' : 'ВЖЕ ВРАХОВАНО (акцію #' . $quote->posterPromotionId . ' на касі НЕ застосовуйте), по 1 грн: ') . collect($quote->freeItems)->map(fn ($n, $id) => trim($titles[$id] ?? "#{$id}") . ' ×' . $n)->implode(', ');
         }
         if ($quote->discount) {
             $parts[] = "Знижка {$quote->discount} грн";
