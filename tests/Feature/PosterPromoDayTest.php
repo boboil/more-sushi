@@ -13,7 +13,7 @@ use Tests\TestCase;
 
 /**
  * «Акція дня» за правилами акції Poster: кошик рахується як на касі, акція йде в онлайн-замовлення.
- * Акції — копії реальних (#91, #93, #94, #96) з Poster.
+ * Акції — копії реальних з Poster (#91, #97–#100 після пересоздання 29.11.2026; #94 — «Роли 2+1» як було до нього).
  */
 class PosterPromoDayTest extends TestCase
 {
@@ -51,7 +51,7 @@ class PosterPromoDayTest extends TestCase
     public function test_migration_links_days_to_poster_promotions(): void
     {
         $this->assertSame(
-            [1 => 91, 2 => 93, 3 => 94, 4 => 95, 5 => null, 6 => null, 7 => 96],
+            [1 => 91, 2 => 100, 3 => 97, 4 => 98, 5 => null, 6 => null, 7 => 99],
             PromoDay::query()->orderBy('weekday')->pluck('poster_promotion_id', 'weekday')->all(),
         );
     }
@@ -98,7 +98,7 @@ class PosterPromoDayTest extends TestCase
         $this->postJson('/api/shop/add-order', $this->order([$roll->id => 3], 900) + ['gift' => 1430])->assertOk();
         $this->assertSame([['product_id' => 601, 'count' => 3]], $this->sent[0]['products'], 'подарунок у товари не кладемо — його додає каса');
         $this->assertSame([[
-            'id' => 93,
+            'id' => 100,
             'involved_products' => [['id' => 601, 'count' => 3]],
             'result_products' => [['id' => 1430, 'count' => 1]],
         ]], $this->sent[0]['promotion']);
@@ -136,25 +136,26 @@ class PosterPromoDayTest extends TestCase
             'title' => 'Червоний дракон з лососем', 'price' => 230, 'weight' => 250, 'count' => 1, 'isActive' => false,
             'main_image' => 'images/uploads/red-dragon.webp',
         ]);
-        PromoDay::query()->where('weekday', 4)->update(['gift_display' => json_encode([['poster_id' => 702, 'products' => [$card->id]]])]);
+        PromoDay::query()->where('weekday', 4)->update(['gift_display' => json_encode([['poster_id' => 1432, 'products' => [$card->id]]])]);
 
         $this->quote([$roll->id => 2])
             ->assertJsonPath('applied', false)
             ->assertJsonPath('hint', 'Додайте страв ще на 300 грн — і Червоний дракон з лососем у подарунок');
         $this->quote([$roll->id => 3])
             ->assertJsonPath('applied', true)
-            ->assertJsonPath('gifts.0.posterId', 702)
+            ->assertJsonPath('gifts.0.posterId', 1432)
             ->assertJsonPath('gifts.0.productId', $card->id)
             ->assertJsonPath('gifts.0.name', 'Червоний дракон з лососем')
             ->assertJsonPath('gifts.0.items.0.image', asset('images/uploads/red-dragon.webp'));
 
         $this->postJson('/api/shop/add-order', $this->order([$roll->id => 3], 900))->assertOk();
-        $this->assertSame([['id' => 702, 'count' => 1]], $this->sent[0]['promotion'][0]['result_products']);
+        $this->assertSame([['id' => 1432, 'count' => 1]], $this->sent[0]['promotion'][0]['result_products']);
     }
 
     public function test_wednesday_rolls_two_plus_one_makes_cheapest_roll_free(): void
     {
         Carbon::setTestNow('2026-11-25 14:00:00');
+        $this->bindWednesdayToCategoryGift();
         $cheap = $this->product('Каліфорнія', 200, 601, self::CAT_ROLLS);
         $mid = $this->product('Філадельфія', 300, 602, self::CAT_ROLLS);
         $top = $this->product('Дракон', 400, 603, self::CAT_ROLLS);
@@ -205,6 +206,7 @@ class PosterPromoDayTest extends TestCase
     {
         $trio = $this->product('Запечене Тріо', 655, 977, self::CAT_SETS);
         $roll = $this->product('Філадельфія', 300, 601, self::CAT_ROLLS);
+        $this->bindWednesdayToCategoryGift();
         $days = collect($this->getJson('/api/shop/promo-days')->assertOk()->json('days'))->keyBy('weekday');
 
         // вівторок: умова на суму — купувати нічого конкретного не треба, подарунки на вибір
@@ -238,9 +240,55 @@ class PosterPromoDayTest extends TestCase
         $this->assertSame([], $this->getJson('/api/shop/promo-days')->json('days.0.discountProductIds'));
     }
 
+    public function test_wednesday_special_price_rolls_two_plus_one(): void
+    {
+        Carbon::setTestNow('2026-11-25 14:00:00');
+        $cheap = $this->product('Каліфорнія', 200, 601, self::CAT_ROLLS);
+        $mid = $this->product('Філадельфія', 300, 602, self::CAT_ROLLS);
+        $top = $this->product('Дракон', 400, 603, self::CAT_ROLLS);
+        $set = $this->product('Сет', 900, 501, self::CAT_SETS);
+
+        // лендинг: умови й роли з умови
+        $day = $this->getJson('/api/shop/promo-days')->assertOk()->json('days.2');
+        $this->assertSame(97, $day['posterPromotionId']);
+        $this->assertStringStartsWith('Візьміть 3 позиції з «Роли» — найдешевша у подарунок. Діє на кожні 3 позиції', $day['rules']['text']);
+        $this->assertSame([$cheap->id, $mid->id, $top->id], $day['rules']['productIds']);
+
+        $this->quote([$mid->id => 2, $set->id => 1])
+            ->assertJsonPath('applied', false)
+            ->assertJsonPath('hint', 'Додайте ще 1 позицію з «Роли» — найдешевша буде у подарунок');
+        $this->quote([$cheap->id => 1, $mid->id => 1, $top->id => 1, $set->id => 1])
+            ->assertJsonPath('applied', true)
+            ->assertJsonPath('discount', 200)
+            ->assertJsonPath('extraDiscount', 200)
+            ->assertJsonPath('freeItems', [['productId' => $cheap->id, 'count' => 1]]);
+        $this->quote([$mid->id => 6])->assertJsonPath('freeItems', [['productId' => $mid->id, 'count' => 2]]);
+
+        // у Poster — усі роли без акції (спеціальну ціну ставить каса) і рядок для оператора
+        $this->postJson('/api/shop/add-order', $this->order([$cheap->id => 1, $mid->id => 1, $top->id => 1], 700))->assertOk();
+        $this->assertCount(1, $this->sent);
+        $this->assertSame([], $this->sent[0]['promotion']);
+        $this->assertSame([['product_id' => 601, 'count' => 1], ['product_id' => 602, 'count' => 1], ['product_id' => 603, 'count' => 1]], $this->sent[0]['products']);
+        $this->assertStringContainsString('(Середа, Poster #97): ЗАСТОСУЙТЕ АКЦІЮ НА КАСІ, по 1 грн: Каліфорнія ×1. Знижка 200 грн. Сума з сайту: 700 грн', $this->sent[0]['comment']);
+    }
+
+    public function test_deleted_poster_promotion_is_not_served_from_backup_copy(): void
+    {
+        Carbon::setTestNow('2026-11-24 14:00:00');
+        $roll = $this->product('Філадельфія', 300, 601, self::CAT_ROLLS);
+        // остання вдала копія вже видаленої акції
+        \Illuminate\Support\Facades\Cache::forever('poster-promotion:93:last', $this->promotion(93, 2, [['type' => 0, 'id' => 0, 'pcs' => 0, 'sum' => 70000]], '1', '1', bonus: [['type' => '2', 'id' => '977']]));
+        PromoDay::query()->where('weekday', 2)->update(['poster_promotion_id' => 93]);
+
+        $this->quote([$roll->id => 3])->assertExactJson(['active' => false]);
+        $this->postJson('/api/shop/add-order', $this->order([$roll->id => 3], 900))->assertOk();
+        $this->assertSame([], $this->sent[0]['promotion']);
+    }
+
     public function test_order_is_resent_without_promotion_when_poster_rejects_it(): void
     {
         Carbon::setTestNow('2026-11-25 14:00:00');
+        $this->bindWednesdayToCategoryGift();
         $roll = $this->product('Філадельфія', 300, 602, self::CAT_ROLLS);
         $this->rejectAttempts = [1];
 
@@ -279,22 +327,35 @@ class PosterPromoDayTest extends TestCase
         ];
     }
 
+    private function bindWednesdayToCategoryGift(): void
+    {
+        PromoDay::query()->where('weekday', 3)->update(['poster_promotion_id' => 94]);
+    }
+
     private function fakePoster(): void
     {
         $promotions = [
             91 => $this->promotion(91, 1, [['type' => 1, 'id' => self::CAT_SETS, 'pcs' => 1, 'sum' => 0]], '2', '3', discount: '15', end: '2026-12-25 00:59:59'),
-            93 => $this->promotion(93, 2, [['type' => 0, 'id' => 0, 'pcs' => 0, 'sum' => 70000]], '1', '1', bonus: [['type' => '2', 'id' => '977'], ['type' => '2', 'id' => '1430']]),
-            94 => $this->promotion(94, 3, [['type' => 1, 'id' => self::CAT_ROLLS, 'pcs' => 2, 'sum' => 0]], '2', '1', bonus: [['type' => '1', 'id' => (string) self::CAT_ROLLS]]),
-            95 => $this->promotion(95, 4, [['type' => 0, 'id' => 0, 'pcs' => 0, 'sum' => 90000]], '1', '1', bonus: [['type' => '2', 'id' => '702']]),
-            96 => $this->promotion(96, 7, [['type' => 1, 'id' => self::CAT_SETS, 'pcs' => 1, 'sum' => 0]], '2', '1', bonus: [['type' => '2', 'id' => '1295']]),
+            // подарунки в нових акціях — «фіксована ціна 1 грн» (bonus_products_condition_type 3, 100 коп.)
+            100 => $this->promotion(100, 2, [['type' => 0, 'id' => 0, 'pcs' => 0, 'sum' => 70000]], '1', '1', bonus: [['type' => '2', 'id' => '977'], ['type' => '2', 'id' => '1430']]),
+            // «Роли 2+1» тепер як «спеціальна ціна 1 грн» на кожен рол (result_type 4): каса дає 3-й рол по 1 грн
+            97 => $this->promotion(97, 3, [['type' => 1, 'id' => self::CAT_ROLLS, 'pcs' => 2, 'sum' => 0]], '2', '4', prices: [
+                ['type' => '2', 'id' => '601', 'price' => 100], ['type' => '2', 'id' => '602', 'price' => 100], ['type' => '2', 'id' => '603', 'price' => 100],
+            ]),
+            98 => $this->promotion(98, 4, [['type' => 0, 'id' => 0, 'pcs' => 0, 'sum' => 90000]], '1', '1', bonus: [['type' => '2', 'id' => '1432']]),
+            99 => $this->promotion(99, 7, [['type' => 1, 'id' => self::CAT_SETS, 'pcs' => 1, 'sum' => 0]], '2', '1', bonus: [['type' => '2', 'id' => '1295']]),
+            // до пересоздання: подарунок — 100% знижки на найдешевший рол із кошика
+            94 => $this->promotion(94, 3, [['type' => 1, 'id' => self::CAT_ROLLS, 'pcs' => 2, 'sum' => 0]], '2', '1', bonus: [['type' => '1', 'id' => (string) self::CAT_ROLLS]], bonusType: '1'),
         ];
         $poster = Mockery::mock(PosterAuthController::class);
-        $poster->shouldReceive('getPromotion')->andReturnUsing(fn (int $id) => ['response' => $promotions[$id] ?? null]);
+        $poster->shouldReceive('getPromotion')->andReturnUsing(fn (int $id) => isset($promotions[$id])
+            ? ['response' => $promotions[$id]]
+            : ['error' => 32, 'message' => 'promotion_id is undefined']);
         $poster->shouldReceive('getMenuProducts')->andReturnUsing(fn () => ['response' => [
             ...$this->posterProducts,
             $this->posterProduct(1430, 'Дві піци', 99, 435),
             $this->posterProduct(1295, 'Піца Тоні Монтана ', 99, 220),
-            $this->posterProduct(702, 'Червоний дракон', 99, 150),
+            $this->posterProduct(1432, 'Червоний дракон', 99, 150),
         ]]);
         $poster->shouldReceive('createIncomingOrder')->andReturnUsing(function ($products, $customer, $delivery, $comment, $promotion = []) {
             $this->sent[] = compact('products', 'comment', 'promotion');
@@ -306,7 +367,7 @@ class PosterPromoDayTest extends TestCase
         $this->app->instance(PosterAuthController::class, $poster);
     }
 
-    private function promotion(int $id, int $weekday, array $conditions, string $accumulation, string $result, string $discount = '0', array $bonus = [], string $end = '0000-00-00 00:00:00'): array
+    private function promotion(int $id, int $weekday, array $conditions, string $accumulation, string $result, string $discount = '0', array $bonus = [], string $end = '0000-00-00 00:00:00', string $bonusType = '3', array $prices = []): array
     {
         $weekDays = array_fill(0, 7, '0');
         $weekDays[$weekday - 1] = '1';
@@ -324,9 +385,10 @@ class PosterPromoDayTest extends TestCase
                 'result_type' => $result,
                 'bonus_products' => $bonus,
                 'bonus_products_pcs' => '1',
-                'bonus_products_condition_type' => $bonus ? '1' : 0,
-                'bonus_products_condition_value' => $bonus ? '100' : 0,
+                'bonus_products_condition_type' => $bonus ? $bonusType : 0,
+                'bonus_products_condition_value' => $bonus ? 100 : 0,
                 'discount_value' => $discount,
+                'discount_prices' => $prices,
                 'available_for_spots' => ['4' => 1, '5' => 0, '6' => 0],
             ],
             'date_start' => '2026-11-23 01:00:00',

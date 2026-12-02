@@ -29,12 +29,13 @@ class PromoQuote
         public readonly ?string $hint = null,
         public readonly array $involved = [],
         public readonly array $result = [],
+        public readonly bool $sendToPoster = true,
     ) {}
 
     /** Параметр promotion для incomingOrders.createIncomingOrder. */
     public function posterPromotion(): array
     {
-        if (! $this->applied) {
+        if (! $this->applied || ! $this->sendToPoster) {
             return [];
         }
         $promotion = [

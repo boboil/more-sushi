@@ -15,14 +15,27 @@ class PosterPromotions
 {
     private const TTL = 600;
 
+    /** clients.getPromotion: «promotion_id is undefined» */
+    private const ERROR_NO_PROMOTION = 32;
+
     public function __construct(private readonly PosterAuthController $poster) {}
 
     public function find(int $promotionId): ?PosterPromotion
     {
         $raw = $this->remember("poster-promotion:{$promotionId}", function () use ($promotionId) {
             $response = $this->poster->getPromotion($promotionId);
+            if (is_array($response['response'] ?? null)) {
+                return $response['response'];
+            }
+            // Poster відповів, що такої акції немає (видалили / пересоздали) — це відповідь, а не збій:
+            // не віддаємо стару копію, інакше сайт рахує й шле в Poster неіснуючу акцію
+            if ((int) ($response['error'] ?? 0) === self::ERROR_NO_PROMOTION) {
+                Log::warning("Poster: акції #{$promotionId} немає — перевірте прив'язку в «Акціях дня»", ['response' => $response]);
 
-            return is_array($response['response'] ?? null) ? $response['response'] : null;
+                return [];
+            }
+
+            return null;
         });
 
         return $raw ? PosterPromotion::fromPoster($raw) : null;

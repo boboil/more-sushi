@@ -26,10 +26,14 @@ class PosterPromotion
 
     public const RESULT_PERCENT = 3;
 
+    /** Спеціальна ціна на товари зі списку (discount_prices). Сайт рахує лише символічну ціну до 1 грн як «N+1». */
+    public const RESULT_SPECIAL_PRICE = 4;
+
     /**
      * @param  array<int, bool>  $weekDays  1 = понеділок … 7 = неділя
      * @param  list<array{type: int, id: int, pcs: int, sum: float}>  $conditions  sum — у гривнях
      * @param  list<array{type: int, id: int}>  $bonusProducts
+     * @param  list<array{type: int, id: int, price: float}>  $specialPrices  result_type 4; price — у гривнях
      */
     public function __construct(
         public readonly int $id,
@@ -46,6 +50,7 @@ class PosterPromotion
         public readonly int $bonusPcs,
         public readonly ?float $bonusPercent,
         public readonly bool $onSpot,
+        public readonly array $specialPrices = [],
     ) {}
 
     public static function fromPoster(array $raw): self
@@ -75,9 +80,14 @@ class PosterPromotion
             discountPercent: (float) ($params['discount_value'] ?? 0),
             bonusProducts: array_map(fn (array $b) => ['type' => (int) $b['type'], 'id' => (int) $b['id']], $params['bonus_products'] ?? []),
             bonusPcs: max(1, (int) ($params['bonus_products_pcs'] ?? 1)),
-            // 1 — відсоток знижки на бонусний товар; інші варіанти сайт не рахує
-            bonusPercent: (string) ($params['bonus_products_condition_type'] ?? '') === '1' ? (float) $params['bonus_products_condition_value'] : null,
+            bonusPercent: self::bonusPercent($params),
             onSpot: ! isset($params['available_for_spots']) || (bool) ($params['available_for_spots'][self::SPOT_ID] ?? false),
+            // у discount_prices тип як в умовах (1 — категорія, 2 — товар), ціна в копійках
+            specialPrices: array_map(fn (array $d) => [
+                'type' => (int) ($d['type'] ?? 0),
+                'id' => (int) ($d['id'] ?? 0),
+                'price' => ((int) ($d['price'] ?? 0)) / 100,
+            ], $params['discount_prices'] ?? []),
         );
     }
 
@@ -113,8 +123,51 @@ class PosterPromotion
                 ($this->bonusCategories() !== [] && $this->bonusProductIds() === [] && $this->bonusPercent > 0)
                 || ($this->bonusProductIds() !== [] && $this->bonusCategories() === [] && $this->bonusPercent == 100)
             ),
+            // «Роли 2+1» як спеціальна ціна 1 грн: на касі за кожні pcs позицій з умови ще одна — по 1 грн
+            self::RESULT_SPECIAL_PRICE => $this->specialPrices !== []
+                && collect($this->specialPrices)->every(fn ($d) => in_array($d['type'], [self::CONDITION_CATEGORY, self::CONDITION_PRODUCT], true) && $d['price'] <= 1)
+                && collect($this->conditions)->every(fn ($c) => $c['type'] !== self::CONDITION_SUM),
             default => false,
         };
+    }
+
+    /** Подарунок — позиція з кошика (а не окремий товар Poster). */
+    public function freeFromCart(): bool
+    {
+        return $this->resultType === self::RESULT_SPECIAL_PRICE
+            || ($this->resultType === self::RESULT_BONUS && $this->bonusCategories() !== []);
+    }
+
+    /** Скільки позицій з кошика безкоштовні за одне виконання умови. */
+    public function freePcs(): int
+    {
+        return $this->resultType === self::RESULT_SPECIAL_PRICE ? 1 : $this->bonusPcs;
+    }
+
+    /** Відсоток знижки на безкоштовну позицію з кошика (символічна ціна до 1 грн = 100%). */
+    public function freePercent(): float
+    {
+        return $this->resultType === self::RESULT_SPECIAL_PRICE ? 100.0 : (float) $this->bonusPercent;
+    }
+
+    /** @return array{categories: list<int>, products: list<int>} з чого береться безкоштовна позиція */
+    public function freePool(): array
+    {
+        $items = collect($this->resultType === self::RESULT_SPECIAL_PRICE ? $this->specialPrices : $this->bonusProducts);
+
+        return [
+            'categories' => $items->where('type', self::CONDITION_CATEGORY)->pluck('id')->values()->all(),
+            'products' => $this->resultType === self::RESULT_SPECIAL_PRICE ? $items->where('type', self::CONDITION_PRODUCT)->pluck('id')->values()->all() : [],
+        ];
+    }
+
+    /**
+     * Чи передавати акцію в онлайн-замовлення Poster. Спеціальну ціну каса застосовує сама,
+     * тож замовлення йде з усіма позиціями й рядком для оператора.
+     */
+    public function sendToPoster(): bool
+    {
+        return $this->resultType !== self::RESULT_SPECIAL_PRICE;
     }
 
     /** @return list<int> категорії Poster, з яких подарунок береться з кошика */
@@ -127,6 +180,22 @@ class PosterPromotion
     public function bonusProductIds(): array
     {
         return collect($this->bonusProducts)->where('type', self::CONDITION_PRODUCT)->pluck('id')->values()->all();
+    }
+
+    /**
+     * Знижка на бонусний товар у відсотках. 1 — відсоток (0…100); 3 — фіксована ціна в копійках:
+     * символічна ціна до 1 грн (Poster не дає поставити 0) — це подарунок, тобто 100%.
+     * Інші варіанти сайт не рахує.
+     */
+    private static function bonusPercent(array $params): ?float
+    {
+        $value = (float) ($params['bonus_products_condition_value'] ?? 0);
+
+        return match ((string) ($params['bonus_products_condition_type'] ?? '')) {
+            '1' => $value,
+            '3' => $value <= 100 ? 100.0 : null,
+            default => null,
+        };
     }
 
     private static function date(?string $value): ?Carbon

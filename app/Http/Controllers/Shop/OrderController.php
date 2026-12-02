@@ -45,7 +45,8 @@ class OrderController extends Controller
             $products->groupBy('id')->map(fn ($l) => (int) $l->sum('quantity'))->all(),
             $validatedData['gift'] ?? null,
         );
-        $free = $quote?->applied ? $quote->freeItems : [];
+        // якщо акцію не передаємо в Poster (спеціальна ціна) — шлемо всі позиції, ціну ставить каса
+        $free = $quote?->applied && $quote->sendToPoster ? $quote->freeItems : [];
         $posterOrderProducts = [];
         foreach ($products as $product) {
             $item = Product::find($product['id']);
@@ -167,7 +168,7 @@ class OrderController extends Controller
         }
         if ($quote->freeItems) {
             $titles = Product::query()->whereIn('id', array_keys($quote->freeItems))->pluck('title', 'id');
-            $parts[] = 'Безкоштовно: ' . collect($quote->freeItems)->map(fn ($n, $id) => trim($titles[$id] ?? "#{$id}") . ' ×' . $n)->implode(', ');
+            $parts[] = ($quote->sendToPoster ? 'Безкоштовно: ' : 'ЗАСТОСУЙТЕ АКЦІЮ НА КАСІ, по 1 грн: ') . collect($quote->freeItems)->map(fn ($n, $id) => trim($titles[$id] ?? "#{$id}") . ' ×' . $n)->implode(', ');
         }
         if ($quote->discount) {
             $parts[] = "Знижка {$quote->discount} грн";

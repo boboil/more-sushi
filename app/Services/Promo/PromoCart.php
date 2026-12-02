@@ -74,11 +74,11 @@ class PromoCart
         if ($promotion->resultType === PosterPromotion::RESULT_PERCENT) {
             $text = 'Знижка ' . $this->num($promotion->discountPercent) . "% на {$what}. "
                 . ($this->discountProductIds($promotion) ? 'Ціни в меню вже зі знижкою.' : 'Знижка з\'явиться в кошику автоматично.');
-        } elseif ($promotion->bonusCategories() !== []) {
+        } elseif ($promotion->freeFromCart()) {
             $condition = $conditions->first();
-            $category = $this->categoryName($promotion->bonusCategories()[0], $posterProducts);
-            $group = $condition ? $condition['pcs'] + $promotion->bonusPcs : 0;
-            $text = ($condition && $this->bonusSharesPool($promotion, $condition)
+            $category = $this->poolName($promotion, $posterProducts);
+            $group = $condition ? $condition['pcs'] + $promotion->freePcs() : 0;
+            $text = ($condition && $this->bonusSharesPool($promotion, $condition, $posterProducts)
                 ? "Візьміть {$group} " . $this->positions($group) . " з «{$category}» — найдешевша у подарунок."
                     . ($promotion->repeat ? ' Діє на кожні ' . $group . ' ' . $this->positions($group) . ' в замовленні.' : $once)
                 : 'За ' . $what . " — позиція з «{$category}» у подарунок." . $once)
@@ -122,8 +122,8 @@ class PromoCart
             }
             $matching = $units->filter(fn ($u) => $this->matches($c, $u['poster'], $posterProducts))->values();
             // подарунок із тієї ж категорії: «2+1» — у групі 2 платні й 1 безкоштовний
-            $shared = $promotion->resultType === PosterPromotion::RESULT_BONUS && $this->bonusSharesPool($promotion, $c);
-            $group = $c['pcs'] + ($shared ? $promotion->bonusPcs : 0);
+            $shared = $promotion->freeFromCart() && $this->bonusSharesPool($promotion, $c, $posterProducts);
+            $group = $c['pcs'] + ($shared ? $promotion->freePcs() : 0);
             $times = $promotion->repeat ? intdiv($matching->count(), $group) : ($matching->count() >= $group ? 1 : 0);
 
             return ['c' => $c, 'times' => $times, 'units' => $matching, 'group' => $group, 'shared' => $shared];
@@ -136,7 +136,7 @@ class PromoCart
 
         return match ($promotion->resultType) {
             PosterPromotion::RESULT_PERCENT => $this->percent($day, $promotion, $chosen, $times, $evaluated, $posterProducts),
-            default => $promotion->bonusCategories() !== []
+            default => $promotion->freeFromCart()
                 ? $this->freeFromCart($day, $promotion, $chosen, $times, $units, $posterProducts)
                 : $this->giftProducts($day, $promotion, $chosen, $times, $gift, $subtotal, $posterProducts),
         };
@@ -167,16 +167,15 @@ class PromoCart
     /** Подарунок — найдешевші товари потрібної категорії з кошика («Роли 2+1»). */
     private function freeFromCart(PromoDay $day, PosterPromotion $promotion, array $chosen, int $times, Collection $units, array $posterProducts): PromoQuote
     {
-        $categories = $promotion->bonusCategories();
-        $inBonus = fn ($u) => in_array($posterProducts[$u['poster']]['category_id'] ?? null, $categories, true);
+        $inBonus = fn ($u) => $this->inPool($promotion, $u['poster'], $posterProducts);
         $free = collect();
         $paid = collect();
         if ($times > 0) {
-            $needFree = $times * $promotion->bonusPcs;
+            $needFree = $times * $promotion->freePcs();
             if ($chosen['shared']) {
                 $sorted = $chosen['units']->sortBy('price')->values();
-                $free = $sorted->take($needFree);
-                $paid = $sorted->slice($needFree)->sortByDesc('price')->take($times * $chosen['c']['pcs']);
+                $free = $sorted->filter($inBonus)->take($needFree);
+                $paid = $sorted->except($free->keys()->all())->sortByDesc('price')->take($times * $chosen['c']['pcs']);
             } else {
                 $paid = $chosen['c']['type'] === PosterPromotion::CONDITION_SUM
                     ? $chosen['units']
@@ -188,7 +187,7 @@ class PromoCart
 
         $hint = null;
         if ($free->isEmpty()) {
-            $category = $this->categoryName($categories[0], $posterProducts);
+            $category = $this->poolName($promotion, $posterProducts);
             $reward = $chosen['shared'] ? '— найдешевша буде у подарунок' : "— і позиція з «{$category}» у подарунок";
             $hint = $times > 0
                 ? "Додайте позицію з «{$category}» — вона буде у подарунок"
@@ -205,7 +204,7 @@ class PromoCart
             }
         }
 
-        $discount = (int) round($free->sum('price') * $promotion->bonusPercent / 100);
+        $discount = (int) round($free->sum('price') * $promotion->freePercent() / 100);
 
         return new PromoQuote(
             weekday: $day->weekday,
@@ -217,6 +216,7 @@ class PromoCart
             hint: $hint,
             involved: $this->countBy($paid, 'poster'),
             result: $this->countBy($free, 'poster'),
+            sendToPoster: $promotion->sendToPoster(),
         );
     }
 
@@ -342,9 +342,33 @@ class PromoCart
         };
     }
 
-    private function bonusSharesPool(PosterPromotion $promotion, array $condition): bool
+    /** Безкоштовна позиція береться з тих самих товарів, що й умова («2+1» в одній категорії). */
+    private function bonusSharesPool(PosterPromotion $promotion, array $condition, array $posterProducts): bool
     {
-        return $condition['type'] === PosterPromotion::CONDITION_CATEGORY && in_array($condition['id'], $promotion->bonusCategories(), true);
+        if ($condition['type'] !== PosterPromotion::CONDITION_CATEGORY) {
+            return false;
+        }
+        $pool = $promotion->freePool();
+
+        return in_array($condition['id'], $pool['categories'], true)
+            || collect($pool['products'])->contains(fn (int $id) => ($posterProducts[$id]['category_id'] ?? null) === $condition['id']);
+    }
+
+    private function inPool(PosterPromotion $promotion, int $posterId, array $posterProducts): bool
+    {
+        $pool = $promotion->freePool();
+
+        return in_array($posterId, $pool['products'], true)
+            || in_array($posterProducts[$posterId]['category_id'] ?? null, $pool['categories'], true);
+    }
+
+    /** Назва категорії, з якої безкоштовна позиція. */
+    private function poolName(PosterPromotion $promotion, array $posterProducts): string
+    {
+        $pool = $promotion->freePool();
+        $category = $pool['categories'][0] ?? ($posterProducts[$pool['products'][0] ?? 0]['category_id'] ?? 0);
+
+        return $this->categoryName($category, $posterProducts);
     }
 
     private function categoryName(int $categoryId, array $posterProducts): string
