@@ -7,6 +7,9 @@ use App\Http\Controllers\Utils\PosterAuthController;
 use App\Models\Shop\Order;
 use App\Models\Landing\Order as LOrder;
 use App\Models\Shop\Product;
+use App\Models\Shop\Delivery;
+use App\Models\Shop\DeliveryZone;
+use Illuminate\Validation\ValidationException;
 use Carbon\Carbon;
 use App\Services\Notifications\PosterOrderAlert;
 use App\Models\Shop\PromoDay;
@@ -27,6 +30,9 @@ class OrderController extends Controller
             'customer.delivery' => 'required|string',
             'customer.street' => 'nullable|string|max:255',
             'customer.building' => 'nullable|string|max:255',
+            // точка на карті; з нею бекенд сам визначає зону і ціну доставки
+            'customer.lat' => 'nullable|numeric|between:-90,90',
+            'customer.lng' => 'nullable|numeric|between:-180,180',
             'customer.payment' => 'required|string',
             'customer.sticks.educational' => 'nullable|integer',
             'customer.sticks.standard' => 'nullable|integer',
@@ -40,6 +46,7 @@ class OrderController extends Controller
         $customer = collect($validatedData['customer']);
         $customer['phone'] = $this->formatPhoneNumber($validatedData['customer']['phone']);
         $products = collect($validatedData['products']);
+        $deliveryQuote = $customer['delivery'] === 'курʼєр' ? $this->deliveryQuote($customer, $products) : null;
         // «Акція дня» за правилами Poster: безкоштовні позиції з кошика каса додасть сама як результат акції
         $quote = app(PromoDays::class)->quote(
             $products->groupBy('id')->map(fn ($l) => (int) $l->sum('quantity'))->all(),
@@ -77,8 +84,21 @@ class OrderController extends Controller
                     'address2' => $customer['building']
                 ]
             ];
+            // точка з карти — в адресу клієнта в Poster
+            if ($deliveryQuote && $deliveryQuote['lat'] !== null && $deliveryQuote['lng'] !== null) {
+                $delivery['client_address']['lat'] = $deliveryQuote['lat'];
+                $delivery['client_address']['lng'] = $deliveryQuote['lng'];
+            }
+            // ціна доставки окремим полем Poster (копійки) — лише коли зона визначена;
+            // без зон (стара схема) доставку, як і раніше, додає оператор
+            if ($deliveryQuote && $deliveryQuote['zone'] !== null) {
+                $delivery['delivery_price'] = $deliveryQuote['cost'] * 100;
+            }
         }
         $comment = $this->commentToPosterOrder($customer);
+        if ($deliveryQuote && $deliveryQuote['comment'] !== '') {
+            $comment = rtrim($comment) . PHP_EOL . $deliveryQuote['comment'] . PHP_EOL;
+        }
         $promoLine = $quote
             ? $this->posterPromoComment($quote, $request->input('sum'))
             : $this->promoDayComment($products->pluck('id')->all(), $request->input('sum'));
@@ -106,6 +126,12 @@ class OrderController extends Controller
         $order->customer_delivery_type = $customer['delivery'];
         $order->customer_street = $customer['street'];
         $order->customer_building = $customer['building'];
+        if ($deliveryQuote) {
+            $order->customer_lat = $deliveryQuote['lat'];
+            $order->customer_lng = $deliveryQuote['lng'];
+            $order->delivery_zone_id = $deliveryQuote['zone']?->id;
+            $order->delivery_cost = $deliveryQuote['cost'];
+        }
         $order->online_payment = $customer['payment'];
         $order->sticks_educational = $customer['sticks']['educational'];
         $order->sticks_standard = $customer['sticks']['standard'];
@@ -127,6 +153,54 @@ class OrderController extends Controller
             'posterOrder' => $posterOrder
         ]);
     }
+
+    /**
+     * Зона і ціна доставки за точкою на карті. Ціну з сайту не беремо — рахуємо тут.
+     * Поки зон немає (або старий фронт не шле координат) — стара єдина ціна, оператор уточнює.
+     *
+     * @return array{zone: ?DeliveryZone, cost: int, lat: ?float, lng: ?float, comment: string}
+     */
+    private function deliveryQuote($customer, $products): array
+    {
+        $subtotal = $products->sum(fn ($line) => (float) (Product::find($line['id'])?->price ?? 0) * (int) $line['quantity']);
+        $legacyCost = (int) (Delivery::query()->value('cost') ?? 0);
+        $legacy = fn (string $note) => [
+            'zone' => null, 'lat' => null, 'lng' => null,
+            'cost' => $subtotal >= self::LEGACY_FREE_DELIVERY_FROM ? 0 : $legacyCost,
+            'comment' => $note,
+        ];
+        if (! DeliveryZone::query()->active()->exists()) {
+            return $legacy('');
+        }
+        $lat = $customer['lat'] ?? null;
+        $lng = $customer['lng'] ?? null;
+        if ($lat === null || $lng === null) {
+            return $legacy('ДОСТАВКА: точку на карті не вказано — уточніть зону і ціну доставки');
+        }
+        $lat = (float) $lat;
+        $lng = (float) $lng;
+        $zone = DeliveryZone::at($lat, $lng);
+        if (! $zone) {
+            throw ValidationException::withMessages([
+                'customer.street' => 'На жаль, за цією адресою ми не доставляємо. Оберіть самовивіз або зателефонуйте нам.',
+            ]);
+        }
+        if ($subtotal < $zone->min_order) {
+            throw ValidationException::withMessages([
+                'customer.street' => "Мінімальне замовлення для доставки в зону «{$zone->name}» — {$zone->min_order} грн",
+            ]);
+        }
+        $cost = $zone->feeFor($subtotal);
+        $map = sprintf('https://maps.google.com/?q=%.6F,%.6F', $lat, $lng);
+
+        return [
+            'zone' => $zone, 'cost' => $cost, 'lat' => $lat, 'lng' => $lng,
+            'comment' => "Доставка: зона «{$zone->name}», " . ($cost > 0 ? "{$cost} грн" : 'безкоштовно') . PHP_EOL . "Точка на карті: {$map}",
+        ];
+    }
+
+    /** Поріг безкоштовної доставки до появи зон (як FREE_DELIVERY_FROM на фронті). */
+    private const LEGACY_FREE_DELIVERY_FROM = 500;
 
     public function commentToPosterOrder($customer): string
     {

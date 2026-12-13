@@ -160,6 +160,9 @@ class PosterAuthController extends Controller
             'products' => $products,
             'comment' => $comment
         ];
+        if (isset($delivery['delivery_price'])) {
+            $incoming_order['delivery_price'] = (int) $delivery['delivery_price']; // копійки, лише для service_mode = 3
+        }
         if ($promotion) {
             $incoming_order['promotion'] = $promotion;
         }

@@ -11,6 +11,7 @@
                     <router-link to="/products" class="nav-item nav-link" v-if="isLoggedIn">Ролы</router-link>
                     <router-link to="/current-orders" class="nav-item nav-link" v-if="isLoggedIn">Текущие заказы</router-link>
                     <router-link to="/my-hours" class="nav-item nav-link" v-if="isLoggedIn">Мої години</router-link>
+                    <router-link to="/zones-map" class="nav-item nav-link" v-if="isLoggedIn">Карта доставки</router-link>
                     <a href="/admin" class="nav-item nav-link" v-if="isSuperAdmin">Admin Panel</a>
                     <a href="#" class="nav-item nav-link ml-auto" v-if="isLoggedIn" @click="logout">Вийти</a>
                 </b-nav>

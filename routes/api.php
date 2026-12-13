@@ -49,6 +49,7 @@ Route::prefix('shop')->group(function () {
     Route::get('product/{slug}', [ProductController::class, 'show']);
     Route::get('catalog', [CategoryController::class, 'index']);
     Route::get('delivery-cost', [DeliveryController::class, 'getDeliveryApiCost']);
+    Route::get('delivery-zones', [DeliveryController::class, 'zones']);
     Route::get('hero-slides', [HeroSlideController::class, 'index']);
     Route::get('tags', [TagController::class, 'index']);
     Route::get('stock', [CategoryController::class, 'stock']);
