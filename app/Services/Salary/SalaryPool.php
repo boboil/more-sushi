@@ -16,12 +16,21 @@ use Illuminate\Support\Collection;
  *  фонд дня  = каса дня × відсоток;
  *  вага      = години × коефіцієнт посади;
  *  виплата   = фонд дня × вага працівника / сума ваг усіх, хто працював цього дня.
+ * Касирам понад це — надбавка дня (1,5% від салатів + 2% від напоїв), поділена між касирами зміни за годинами.
  */
 class SalaryPool
 {
     public const PERCENT_SETTING = 'salary_pool_percent';
 
     public const DEFAULT_PERCENT = 15.0;
+
+    /** Надбавка касирам: відсотки від виторгу салатів і напоїв. */
+    public const CASHIER_SALADS_PERCENT = 1.5;
+
+    public const CASHIER_DRINKS_PERCENT = 2.0;
+
+    /** З якого дня діє надбавка: раніші місяці вже пораховані без неї. */
+    public const CASHIER_BONUS_FROM = '2026-12-01';
 
     /** Скільки днів назад працівник може сам виправляти свої години. */
     public const SELF_EDIT_DAYS = 7;
@@ -44,6 +53,11 @@ class SalaryPool
     public function setPercent(float $percent): void
     {
         SiteSetting::set(self::PERCENT_SETTING, (string) $percent);
+    }
+
+    public function cashierBonusApplies(CarbonInterface $date): bool
+    {
+        return $date->toDateString() >= self::CASHIER_BONUS_FROM;
     }
 
     /** Застосувати поточний відсоток до вже внесених кас місяця. */
@@ -146,9 +160,9 @@ class SalaryPool
      * Повний розрахунок за місяць.
      *
      * @return array{
-     *     days: array<string, array{date: string, day: int, cash: ?float, percent: ?float, pool: float, weight: float, paid: float, unallocated: bool}>,
-     *     employees: list<array{id: int, name: string, role: ?string, coefficient: float, cells: array<string, array{hours: float, source: string, pay: float}>, hours: float, pay: float, perHour: float, daysWorked: int, noCoefficient: bool}>,
-     *     totals: array{cash: float, pool: float, paid: float, hours: float}
+     *     days: array<string, array{date: string, day: int, cash: ?float, percent: ?float, pool: float, bonus: float, salads: ?float, drinks: ?float, bonusUnallocated: bool, weight: float, paid: float, unallocated: bool}>,
+     *     employees: list<array{id: int, name: string, role: ?string, coefficient: float, cells: array<string, array{hours: float, source: string, pay: float, bonus: float}>, hours: float, pay: float, bonus: float, perHour: float, daysWorked: int, noCoefficient: bool}>,
+     *     totals: array{cash: float, pool: float, bonus: float, paid: float, hours: float}
      * }
      */
     public function month(CarbonInterface $month): array
@@ -174,6 +188,10 @@ class SalaryPool
         }
         $coefficients = $staff->mapWithKeys(fn (User $u) => [$u->id => $u->salaryCoefficient()]);
         $hoursByUser = $hours->groupBy('user_id');
+        $cashierIds = $staff->filter(fn (User $u) => $u->isManager())->pluck('id')->flip();
+        $cashierHours = $hours->filter(fn (WorkingHours $h) => $cashierIds->has($h->user_id))
+            ->groupBy(fn (WorkingHours $h) => $h->working_day->toDateString())
+            ->map(fn (Collection $records) => (float) $records->sum('hours'));
 
         $days = [];
         for ($date = $start; $date->lessThanOrEqualTo($end); $date = $date->addDay()) {
@@ -182,6 +200,7 @@ class SalaryPool
             $weight = $hours->filter(fn (WorkingHours $h) => $h->working_day->toDateString() === $key)
                 ->sum(fn (WorkingHours $h) => $h->hours * ($coefficients[$h->user_id] ?? 0));
             $pool = $cashDay?->pool() ?? 0.0;
+            $bonus = $cashDay?->cashierBonus() ?? 0.0;
 
             $days[$key] = [
                 'date' => $key,
@@ -189,6 +208,10 @@ class SalaryPool
                 'cash' => $cashDay ? (float) $cashDay->cash : null,
                 'percent' => $cashDay ? (float) $cashDay->pool_percent : null,
                 'pool' => $pool,
+                'bonus' => $bonus,
+                'salads' => $cashDay?->salads_cash !== null ? (float) $cashDay->salads_cash : null,
+                'drinks' => $cashDay?->drinks_cash !== null ? (float) $cashDay->drinks_cash : null,
+                'bonusUnallocated' => $bonus > 0 && ! $cashierHours->has($key),
                 'weight' => round($weight, 4),
                 'paid' => 0.0,
                 'unallocated' => $pool > 0 && $weight <= 0,
@@ -201,16 +224,20 @@ class SalaryPool
             $cells = [];
             $totalHours = 0.0;
             $totalPay = 0.0;
+            $totalBonus = 0.0;
 
             foreach ($hoursByUser->get($user->id, collect()) as $record) {
                 $key = $record->working_day->toDateString();
                 $day = $days[$key];
                 $pay = $day['weight'] > 0 ? $day['pool'] * ($record->hours * $coefficient) / $day['weight'] : 0.0;
+                $bonus = $cashierIds->has($user->id) ? $day['bonus'] * $record->hours / $cashierHours[$key] : 0.0;
+                $pay += $bonus;
 
-                $cells[$key] = ['hours' => $record->hours, 'source' => $record->source, 'pay' => round($pay, 2)];
+                $cells[$key] = ['hours' => $record->hours, 'source' => $record->source, 'pay' => round($pay, 2), 'bonus' => round($bonus, 2)];
                 $days[$key]['paid'] += $pay;
                 $totalHours += $record->hours;
                 $totalPay += $pay;
+                $totalBonus += $bonus;
             }
 
             $employees[] = [
@@ -221,6 +248,7 @@ class SalaryPool
                 'cells' => $cells,
                 'hours' => round($totalHours, 2),
                 'pay' => round($totalPay, 2),
+                'bonus' => round($totalBonus, 2),
                 'perHour' => $totalHours > 0 ? round($totalPay / $totalHours, 2) : 0.0,
                 'daysWorked' => count($cells),
                 'noCoefficient' => $coefficient <= 0,
@@ -239,6 +267,7 @@ class SalaryPool
             'totals' => [
                 'cash' => round($daysCollection->sum(fn ($d) => $d['cash'] ?? 0), 2),
                 'pool' => round($daysCollection->sum('pool'), 2),
+                'bonus' => round($daysCollection->sum('bonus'), 2),
                 'paid' => round(collect($employees)->sum('pay'), 2),
                 'hours' => round(collect($employees)->sum('hours'), 2),
             ],

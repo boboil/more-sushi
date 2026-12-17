@@ -30,6 +30,11 @@ class PosterCashSync
         'Опт Преміум',
     ];
 
+    /** Категорії, з виторгу яких касири отримують надбавку (SalaryPool::CASHIER_*_PERCENT). */
+    public const SALAD_CATEGORIES = ['Салати'];
+
+    public const DRINK_CATEGORIES = ['Холодні напої', 'Напої'];
+
     /** Скільки годин після кінця дня ще перечитувати касу (зміна може закриватись після півночі). */
     private const FINAL_AFTER_HOURS = 6;
 
@@ -37,8 +42,12 @@ class PosterCashSync
     {
     }
 
-    /** Виторг за день у гривнях по потрібних категоріях. */
-    public function revenueFor(CarbonInterface $date): float
+    /**
+     * Виторг за день у гривнях: каса для фонду, салати і напої для надбавки касирам.
+     *
+     * @return array{cash: float, salads: float, drinks: float}
+     */
+    public function revenueFor(CarbonInterface $date): array
     {
         $ymd = $date->format('Ymd');
         $response = app(PosterAuthController::class)->getFinanceReport($ymd, $ymd);
@@ -47,9 +56,19 @@ class PosterCashSync
             throw new \RuntimeException('Poster не повернув продажі за ' . $date->toDateString() . ': ' . mb_substr(json_encode($response, JSON_UNESCAPED_UNICODE), 0, 300));
         }
 
-        $wanted = array_map(fn (string $name) => $this->normalize($name), self::CATEGORIES);
+        return [
+            'cash' => $this->sumCategories($response['response'], self::CATEGORIES),
+            'salads' => $this->sumCategories($response['response'], self::SALAD_CATEGORIES),
+            'drinks' => $this->sumCategories($response['response'], self::DRINK_CATEGORIES),
+        ];
+    }
+
+    /** Сума revenue (копійки → гривні) по категоріях із переліку. */
+    private function sumCategories(array $rows, array $categories): float
+    {
+        $wanted = array_map(fn (string $name) => $this->normalize($name), $categories);
         $kopecks = 0;
-        foreach ($response['response'] as $row) {
+        foreach ($rows as $row) {
             if (in_array($this->normalize((string) ($row['category_name'] ?? '')), $wanted, true)) {
                 $kopecks += (int) ($row['revenue'] ?? 0);
             }
@@ -60,11 +79,16 @@ class PosterCashSync
 
     public function syncDay(CarbonInterface $date): float
     {
-        $cash = $this->revenueFor($date);
-        $this->pool->setCash($date, $cash, null);
-        SalaryDay::query()->whereDate('date', $date->toDateString())->update(['synced_at' => now()]);
+        $revenue = $this->revenueFor($date);
+        $this->pool->setCash($date, $revenue['cash'], null);
+        $bonusApplies = $this->pool->cashierBonusApplies($date);
+        SalaryDay::query()->whereDate('date', $date->toDateString())->update([
+            'salads_cash' => $bonusApplies ? $revenue['salads'] : null,
+            'drinks_cash' => $bonusApplies ? $revenue['drinks'] : null,
+            'synced_at' => now(),
+        ]);
 
-        return $cash;
+        return $revenue['cash'];
     }
 
     /**
@@ -106,6 +130,11 @@ class PosterCashSync
 
     private function isFinal(CarbonImmutable $date, ?SalaryDay $day): bool
     {
+        // день синхронізовано ще до появи надбавки касирам — перечитати
+        if ($day?->salads_cash === null && $this->pool->cashierBonusApplies($date)) {
+            return false;
+        }
+
         return $day?->synced_at !== null
             && $day->synced_at->greaterThanOrEqualTo($date->addDay()->addHours(self::FINAL_AFTER_HOURS));
     }

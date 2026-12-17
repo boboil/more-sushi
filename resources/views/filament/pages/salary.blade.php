@@ -60,6 +60,7 @@
     <div class="sal-cards">
         <div class="sal-card"><small>Каса за місяць</small><b>{{ $money($totals['cash']) }} ₴</b></div>
         <div class="sal-card"><small>Фонд зарплати</small><b>{{ $money($totals['pool']) }} ₴</b></div>
+        <div class="sal-card"><small>Надбавка касирам</small><b>{{ $money($totals['bonus']) }} ₴</b></div>
         <div class="sal-card"><small>Розподілено</small><b>{{ $money($totals['paid']) }} ₴</b></div>
         <div class="sal-card"><small>Годин усього</small><b>{{ $num($totals['hours']) }}</b></div>
     </div>
@@ -72,7 +73,7 @@
     @endif
     @if ($noCoefficient)
         <div class="sal-alert">
-            Немає коефіцієнта посади, тому 0 ₴:
+            Немає коефіцієнта посади, тому частка фонду 0 ₴:
             {{ collect($noCoefficient)->pluck('name')->implode(', ') }}. Задайте коефіцієнт ролі в «Відсоток і коефіцієнти» або призначте роль у «Користувачі».
         </div>
     @endif
@@ -109,6 +110,13 @@
                     @endforeach
                     <td class="sum" colspan="4" style="text-align:left">{{ $money($totals['pool']) }}</td>
                 </tr>
+                <tr class="sal-meta">
+                    <td class="name">Касирам (салати, напої), ₴</td>
+                    @foreach ($days as $date => $day)
+                        <td class="day @if ($day['bonusUnallocated']) warn @endif" wire:click="{{ $openDay($date) }}" title="{{ $day['salads'] !== null ? 'Салати ' . $money($day['salads']) . ' ₴, напої ' . $money($day['drinks']) . ' ₴' . ($day['bonusUnallocated'] ? ' · жоден касир не відмітив години' : '') : '' }}">{{ $day['bonus'] > 0 ? $money($day['bonus']) : '' }}</td>
+                    @endforeach
+                    <td class="sum" colspan="4" style="text-align:left">{{ $money($totals['bonus']) }}</td>
+                </tr>
                 @forelse ($employees as $employee)
                     <tr wire:key="emp-{{ $employee['id'] }}">
                         <td class="name">
@@ -124,7 +132,7 @@
                                     'self' => $cell && $cell['source'] === \App\Models\WorkingHours::SOURCE_SELF,
                                     'warn' => $cell && $employee['noCoefficient'],
                                 ])
-                                @if ($cell) title="{{ $num($cell['hours']) }} год · {{ $money($cell['pay']) }} ₴{{ match ($cell['source']) { 'self' => ' · внесено працівником', 'cashier' => ' · вніс касир', default => '' } }}" @endif
+                                @if ($cell) title="{{ $num($cell['hours']) }} год · {{ $money($cell['pay']) }} ₴{{ $cell['bonus'] > 0 ? ' (з них надбавка ' . $money($cell['bonus']) . ' ₴)' : '' }}{{ match ($cell['source']) { 'self' => ' · внесено працівником', 'cashier' => ' · вніс касир', default => '' } }}" @endif
                             >
                                 @if ($cell)
                                     {{ $mode === 'money' ? $money($cell['pay']) : $num($cell['hours']) }}
@@ -150,5 +158,6 @@
     <p class="sal-note">
         Каса — виторг з Poster по категоріях продукції, оновлюється сама при відкритті сторінки. Натисніть на день, щоб внести години. <span style="color: rgb(217 119 6); font-weight: 600;">Помаранчеві</span> години працівник вніс сам.
         Фонд дня = каса × відсоток; він ділиться між тими, хто працював, пропорційно «години × коефіцієнт».
+        Касирам додатково {{ $num(\App\Services\Salary\SalaryPool::CASHIER_SALADS_PERCENT) }}% від салатів і {{ $num(\App\Services\Salary\SalaryPool::CASHIER_DRINKS_PERCENT) }}% від напоїв за день; якщо касирів кілька — ділиться між ними за годинами.
     </p>
 </x-filament-panels::page>

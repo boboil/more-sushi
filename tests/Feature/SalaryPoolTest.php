@@ -297,6 +297,45 @@ class SalaryPoolTest extends TestCase
         $this->artisan('salary:sync-cash', ['--month' => '2026-09'])->assertExitCode(0);
     }
 
+    public function test_cashiers_get_bonus_from_salads_and_drinks(): void
+    {
+        Carbon::setTestNow('2026-12-02 12:00:00');
+        $cashierRole = $this->role('manager', 'кассир', 1.0);
+        $first = $this->employee('Касир 1', $cashierRole);
+        $second = $this->employee('Касир 2', $cashierRole);
+        $sushi = $this->employee('Сушист', $this->role('sushi', 'Сушист', 1.0));
+        $pool = app(SalaryPool::class);
+        $day = CarbonImmutable::parse('2026-12-01');
+        foreach ([[$first, 10], [$second, 5], [$sushi, 15]] as [$user, $hours]) {
+            $pool->setHours($user->id, $day, $hours, WorkingHours::SOURCE_ADMIN, null);
+        }
+
+        // день закрито ще до появи надбавки — має перечитатись сам
+        SalaryDay::query()->create(['date' => '2026-12-01', 'cash' => 1, 'pool_percent' => 15, 'synced_at' => now()]);
+        $sales = [$this->sale('Роли', 900000), $this->sale('Холодні напої', 100000), $this->sale('Салати', 2000000), $this->sale('Салати Шевченко', 5000000)];
+        $this->posterSales['20261201'] = $sales;
+        app(PosterCashSync::class)->syncMonth($day);
+
+        $report = $pool->month($day);
+        $byName = collect($report['employees'])->keyBy('name');
+
+        // фонд: (9000 + 1000) × 15% = 1500; надбавка: 20000 × 1,5% + 1000 × 2% = 320
+        $this->assertEqualsWithDelta(1500, $report['days']['2026-12-01']['pool'], 0.001);
+        $this->assertEqualsWithDelta(320, $report['days']['2026-12-01']['bonus'], 0.001);
+        $this->assertEqualsWithDelta(500 + 320 * 10 / 15, $byName['Касир 1']['pay'], 0.01);
+        $this->assertEqualsWithDelta(250 + 320 * 5 / 15, $byName['Касир 2']['pay'], 0.01);
+        $this->assertEqualsWithDelta(750, $byName['Сушист']['pay'], 0.01);
+        $this->assertEqualsWithDelta(1820, $report['totals']['paid'], 0.02);
+
+        $owner = $this->employee('Власник', $this->role('admin', 'Адміністратор', null));
+        $this->actingAs($owner)->get('/admin/salary?month=2026-12')->assertOk()->assertSee('Надбавка касирам');
+
+        // до грудня правило не діє, навіть якщо касу перечитати
+        $this->posterSales['20261130'] = $sales;
+        app(PosterCashSync::class)->syncMonth(CarbonImmutable::parse('2026-11-30'), true);
+        $this->assertEqualsWithDelta(0, $pool->month(CarbonImmutable::parse('2026-11-30'))['totals']['bonus'], 0.001);
+    }
+
     public function test_settings_and_access(): void
     {
         $role = $this->role('sushi', 'Сушист', null);
