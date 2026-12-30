@@ -59,6 +59,11 @@ return [
         'fake_orders' => (bool) env('POSTER_FAKE_ORDERS', false),
     ],
 
+    // Дні, на які сайт не приймає замовлень (ні «якнайшвидше», ні «на час»), Y-m-d через кому
+    'shop' => [
+        'closed_dates' => array_values(array_filter(array_map('trim', explode(',', (string) env('SHOP_CLOSED_DATES', '2026-12-31'))))),
+    ],
+
     'telegram' => [
         'bot_token' => env('TELEGRAM_BOT_TOKEN'),
         'alert_chat_id' => env('TELEGRAM_ALERT_CHAT_ID'),

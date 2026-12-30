@@ -43,6 +43,7 @@ class OrderController extends Controller
             'sum' => 'required|numeric|min:0',
             'gift' => 'nullable|integer',
         ]);
+        $this->rejectClosedDate($validatedData['customer']);
         $customer = collect($validatedData['customer']);
         $customer['phone'] = $this->formatPhoneNumber($validatedData['customer']['phone']);
         $products = collect($validatedData['products']);
@@ -197,6 +198,23 @@ class OrderController extends Controller
             'zone' => $zone, 'cost' => $cost, 'lat' => $lat, 'lng' => $lng,
             'comment' => "Доставка: зона «{$zone->name}», " . ($cost > 0 ? "{$cost} грн" : 'безкоштовно') . PHP_EOL . "Точка на карті: {$map}",
         ];
+    }
+
+    /**
+     * Закриті дні (config services.shop.closed_dates): замовлення на такий день не приймаємо.
+     * «Якнайшвидше» — це сьогоднішній день за Києвом, «на час» — обрана дата.
+     */
+    private function rejectClosedDate(array $customer): void
+    {
+        $asap = ($customer['isAsSoonAsPossible'] ?? 'true') === 'true' || empty($customer['time']['day']);
+        $day = $asap ? Carbon::now('Europe/Kyiv')->toDateString() : $customer['time']['day'];
+        if (! in_array($day, config('services.shop.closed_dates', []), true)) {
+            return;
+        }
+        $message = 'На ' . Carbon::parse($day)->format('d.m') . ' замовлення не приймаємо';
+        throw ValidationException::withMessages([
+            $asap ? 'customer.isAsSoonAsPossible' : 'customer.time.day' => $message,
+        ]);
     }
 
     /** Поріг безкоштовної доставки до появи зон (як FREE_DELIVERY_FROM на фронті). */
